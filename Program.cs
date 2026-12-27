@@ -27,95 +27,12 @@ namespace PCPI_Minimalist
     {
         public string Category { get; set; }
         public string Name { get; set; }
+        public string Description { get; set; }
         public string Command { get; set; }
         public bool IsChecked { get; set; }
 
         // La CheckedListBox muestra esto como texto del elemento
         public override string ToString() => Name;
-    }
-
-    // ================================================================
-    //  OVERLAY CRT  (ventana superpuesta, transparente al clic)
-    //  - scanlines finas y suaves
-    //  - viñeta / curvatura del tubo en bordes y esquinas
-    //  - parpadeo / vibración analógica de frecuencia MUY baja
-    // ================================================================
-    public class CrtOverlay : Form
-    {
-        private readonly System.Windows.Forms.Timer timer;
-        private readonly Random rng = new Random();
-        private double phase;      // fase del parpadeo lento
-        private int flick;         // frames de micro-parpadeo
-        private int jitter;        // desplazamiento de 1 px (vibración de sincronía)
-
-        public CrtOverlay(Form owner)
-        {
-            Owner = owner;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;      // seguimos al form pixel a pixel
-            AllowTransparency = true;
-            BackColor = Color.Black;
-            TransparencyKey = Color.Black;           // negro puro = transparente / click-through
-            DoubleBuffered = true;
-
-            timer = new System.Windows.Forms.Timer { Interval = 120 };
-            timer.Tick += (s, e) =>
-            {
-                phase += 0.12;                               // ciclo de parpadeo ~6 s
-                if (flick > 0) flick--;
-                else if (rng.Next(0, 45) == 0) flick = 2;    // micro-parpadeo esporádico
-                jitter = (rng.Next(0, 60) == 0) ? 1 : 0;     // vibración de sincronía muy ocasional
-                Invalidate();
-            };
-        }
-
-        protected override bool ShowWithoutActivation => true;
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                const int WS_EX_TRANSPARENT = 0x20;
-                const int WS_EX_NOACTIVATE = 0x08000000;
-                const int WS_EX_TOOLWINDOW = 0x80;
-                var cp = base.CreateParams;
-                cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-                return cp;
-            }
-        }
-
-        public void SyncTo(Rectangle r)
-        {
-            if (Bounds != r) SetBounds(r.X, r.Y, r.Width, r.Height, BoundsSpecified.All);
-        }
-
-        public void StartFx() { if (!Visible) Show(); timer.Start(); Invalidate(); }
-        public void StopFx() { timer.Stop(); if (Visible) Hide(); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Width <= 2 || Height <= 2) return;
-
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.None;
-            g.PixelOffsetMode = PixelOffsetMode.Half;
-
-            // ÚNICAMENTE scanlines horizontales muy sutiles. Sin viñeta, sin óvalo,
-            // sin gradiente: cubre el 100% de la ventana sin recortar nada.
-            // (El fondo es negro puro = transparente por TransparencyKey; las líneas
-            //  son un gris casi negro -> equivalen a un blanco de alpha ~10 sobre negro.)
-            int pulse = (int)Math.Round(1.2 * Math.Sin(phase));       // respiración lentísima
-            int baseShade = 7 + pulse + (flick > 0 ? 2 : 0);         // ~5..10
-            if (baseShade < 4) baseShade = 4;
-
-            for (int y = jitter; y < Height; y += 4)
-            {
-                using (var pen = new Pen(Color.FromArgb(baseShade, baseShade, baseShade), 1f))
-                    g.DrawLine(pen, 0, y, Width, y);
-            }
-        }
     }
 
     public class MainForm : Form
@@ -129,7 +46,7 @@ namespace PCPI_Minimalist
 |_|    \____|_|  |___|";
 
         // Versión visible de la app. Cambiar SOLO aquí (y en el .exe con -p:Version=x).
-        private const string APP_VERSION = "0.0.6";
+        private const string APP_VERSION = "0.0.7";
         private const string TAGLINE = "v" + APP_VERSION + "  ENGINE";
         private const string CREDIT = "hecho con ❤️ by_Chuyo31";
 
@@ -166,7 +83,6 @@ namespace PCPI_Minimalist
         private Button btnSelectAll;
         private Button btnDeselectAll;
         private Button btnClearLog;
-        private Button btnCrtToggle;
         private Panel themePanel;
 
         // Colores de estado (fijos, independientes del tema)
@@ -177,8 +93,6 @@ namespace PCPI_Minimalist
         // Lista de temas disponibles
         private List<ColorTheme> themes;
         private ColorTheme currentTheme;
-        private bool crtEnabled = true;
-        private CrtOverlay crtOverlay;
 
         // Lista de programas
         private List<SoftwareItem> softwareList;
@@ -189,26 +103,10 @@ namespace PCPI_Minimalist
             InitializeSoftwareList();
             InitializeComponentLayout();
 
-            // Recupera preferencias de la última sesión (color de énfasis + CRT)
+            // Recupera preferencias de la última sesión (color de énfasis)
             string savedName = LoadSavedThemeName();
             ColorTheme start = themes.FirstOrDefault(t => t.Name.Equals(savedName, StringComparison.OrdinalIgnoreCase)) ?? themes[0];
             ApplyTheme(start);
-
-            crtEnabled = LoadSavedCrt();
-            btnCrtToggle.Text = crtEnabled ? "[ CRT: ON ]" : "[ CRT: OFF ]";
-        }
-
-        private bool LoadSavedCrt()
-        {
-            try
-            {
-                if (File.Exists(ConfigPath))
-                    foreach (var line in File.ReadAllLines(ConfigPath))
-                        if (line.StartsWith("crt=", StringComparison.OrdinalIgnoreCase))
-                            return !line.Substring(4).Trim().Equals("off", StringComparison.OrdinalIgnoreCase);
-            }
-            catch { }
-            return true;   // por defecto: activado
         }
 
         private string LoadSavedThemeName()
@@ -229,9 +127,7 @@ namespace PCPI_Minimalist
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
-                File.WriteAllText(ConfigPath,
-                    "theme=" + currentTheme.Name + Environment.NewLine +
-                    "crt=" + (crtEnabled ? "on" : "off"));
+                File.WriteAllText(ConfigPath, "theme=" + currentTheme.Name);
             }
             catch { }
         }
@@ -254,7 +150,7 @@ namespace PCPI_Minimalist
         private static readonly string[] CategoryOrder =
         {
             "Antivirus", "Navegadores", "Descompresores", "Ofimática", "IA",
-            "Multimedia", "Editar Fotos", "Editar Videos", "Drivers", DRIVERS_BACKUP,
+            "Multimedia", "Editar Fotos", "Editar Videos", "Arte Digital", "Drivers", DRIVERS_BACKUP,
             "Streaming", "Gaming", "Música", "Chat"
         };
 
@@ -262,10 +158,11 @@ namespace PCPI_Minimalist
         {
             softwareList = new List<SoftwareItem>();
 
-            void Add(string cat, string name, string id) => softwareList.Add(new SoftwareItem
+            void Add(string cat, string name, string id, string desc) => softwareList.Add(new SoftwareItem
             {
                 Category = cat,
                 Name = name,
+                Description = desc,
                 // --disable-interactivity : nunca se queda esperando un [S/N] (PCPI no tiene consola);
                 //                           sin esto, un choque de hash del manifiesto -> -1978335215.
                 // --no-upgrade            : si el programa YA está instalado, no intenta actualizarlo
@@ -277,168 +174,189 @@ namespace PCPI_Minimalist
             });
 
             // ---- Antivirus ----
-            Add("Antivirus", "Malwarebytes", "Malwarebytes.Malwarebytes");
-            Add("Antivirus", "Avast Free Antivirus", "Avast.AvastFreeAntivirus");
-            Add("Antivirus", "AVG AntiVirus Free", "AVG.AntiVirus");
-            Add("Antivirus", "Bitdefender Antivirus Free", "Bitdefender.Bitdefender");
-            Add("Antivirus", "Kaspersky", "Kaspersky.Kaspersky");
-            Add("Antivirus", "AdwCleaner", "Malwarebytes.AdwCleaner");
-            Add("Antivirus", "ClamWin", "ClamWin.ClamWin");
-            Add("Antivirus", "Spybot Search & Destroy", "Safer-Networking.Spybot.3");
-            Add("Antivirus", "SUPERAntiSpyware", "SUPERAntiSpyware.SUPERAntiSpyware");
-            Add("Antivirus", "Avira Free Security", "Avira.Avira");
-            Add("Antivirus", "ESET NOD32 Antivirus", "ESET.NOD32AntiVirus");
+            Add("Antivirus", "Malwarebytes", "Malwarebytes.Malwarebytes", "Antimalware enfocado en limpiar virus, adware y PUPs que los antivirus tradicionales dejan pasar.");
+            Add("Antivirus", "Avast Free Antivirus", "Avast.AvastFreeAntivirus", "Antivirus gratuito muy popular con protección en tiempo real, firewall básico y escaneo de redes Wi-Fi.");
+            Add("Antivirus", "AVG AntiVirus Free", "AVG.AntiVirus", "Antivirus gratuito (hermano de Avast) con protección en tiempo real contra virus, ransomware y spyware.");
+            Add("Antivirus", "Bitdefender Antivirus Free", "Bitdefender.Bitdefender", "Antivirus ligero con muy buena tasa de detección y bajo impacto en el rendimiento del equipo.");
+            Add("Antivirus", "Kaspersky", "Kaspersky.Kaspersky", "Suite de seguridad con protección antivirus, antiphishing y control de aplicaciones.");
+            Add("Antivirus", "AdwCleaner", "Malwarebytes.AdwCleaner", "Herramienta puntual (no residente) para eliminar adware, barras de herramientas y secuestradores del navegador.");
+            Add("Antivirus", "ClamWin", "ClamWin.ClamWin", "Antivirus de código abierto basado en el motor ClamAV, pensado para escaneos bajo demanda.");
+            Add("Antivirus", "Spybot Search & Destroy", "Safer-Networking.Spybot.3", "Herramienta clásica anti-spyware centrada en detectar rastreadores y software espía.");
+            Add("Antivirus", "SUPERAntiSpyware", "SUPERAntiSpyware.SUPERAntiSpyware", "Escáner especializado en spyware, troyanos y malware que complementa al antivirus principal.");
+            Add("Antivirus", "Avira Free Security", "Avira.Avira", "Antivirus gratuito con protección en tiempo real y herramientas extra de limpieza y privacidad.");
+            Add("Antivirus", "ESET NOD32 Antivirus", "ESET.NOD32AntiVirus", "Antivirus ligero y rápido, muy valorado por su bajo consumo de recursos.");
 
             // ---- Navegadores ----
-            Add("Navegadores", "Google Chrome", "Google.Chrome");
-            Add("Navegadores", "Mozilla Firefox", "Mozilla.Firefox");
-            Add("Navegadores", "Brave", "Brave.Brave");
-            Add("Navegadores", "Microsoft Edge", "Microsoft.Edge");
-            Add("Navegadores", "Opera", "Opera.Opera");
-            Add("Navegadores", "Opera GX", "Opera.OperaGX");
-            Add("Navegadores", "Vivaldi", "Vivaldi.Vivaldi");
-            Add("Navegadores", "Tor Browser", "TorProject.TorBrowser");
-            Add("Navegadores", "LibreWolf", "LibreWolf.LibreWolf");
-            Add("Navegadores", "Ungoogled Chromium", "eloston.ungoogled-chromium");
+            Add("Navegadores", "Google Chrome", "Google.Chrome", "El navegador más usado del mundo; rápido, con gran soporte de extensiones y sincronización con tu cuenta de Google.");
+            Add("Navegadores", "Mozilla Firefox", "Mozilla.Firefox", "Navegador de código abierto centrado en la privacidad, con buen bloqueo de rastreadores por defecto.");
+            Add("Navegadores", "Brave", "Brave.Brave", "Navegador basado en Chromium con bloqueador de anuncios y rastreadores integrado desde el primer arranque.");
+            Add("Navegadores", "Microsoft Edge", "Microsoft.Edge", "Navegador de Microsoft basado en Chromium, viene integrado en Windows con herramientas de productividad propias.");
+            Add("Navegadores", "Opera", "Opera.Opera", "Navegador con VPN gratuita integrada, bloqueador de anuncios y barra lateral de mensajería.");
+            Add("Navegadores", "Opera GX", "Opera.OperaGX", "Versión de Opera orientada a gamers, con limitador de uso de CPU/RAM y temas personalizables.");
+            Add("Navegadores", "Vivaldi", "Vivaldi.Vivaldi", "Navegador muy personalizable basado en Chromium, pensado para usuarios avanzados.");
+            Add("Navegadores", "Tor Browser", "TorProject.TorBrowser", "Navegador que enruta el tráfico por la red Tor para navegar con máximo anonimato.");
+            Add("Navegadores", "LibreWolf", "LibreWolf.LibreWolf", "Fork de Firefox centrado en privacidad y seguridad, sin telemetría de Mozilla.");
+            Add("Navegadores", "Ungoogled Chromium", "eloston.ungoogled-chromium", "Chromium sin los servicios y la telemetría de Google, para quien quiere el motor de Chrome sin Google.");
 
             // ---- Descompresores ----
-            Add("Descompresores", "7-Zip", "7zip.7zip");
-            Add("Descompresores", "WinRAR", "RARLab.WinRAR");
-            Add("Descompresores", "NanaZip", "M2Team.NanaZip");
-            Add("Descompresores", "PeaZip", "Giorgiotani.Peazip");
-            Add("Descompresores", "Bandizip", "Bandisoft.Bandizip");
-            Add("Descompresores", "WinZip", "Corel.WinZip");
-            Add("Descompresores", "ExtractNow", "Nathan Moinvaziri.ExtractNow");
+            Add("Descompresores", "7-Zip", "7zip.7zip", "Compresor/descompresor gratuito y muy ligero, compatible con casi todos los formatos (ZIP, RAR, 7Z...).");
+            Add("Descompresores", "WinRAR", "RARLab.WinRAR", "El clásico compresor de archivos, especializado en formato RAR además de ZIP y otros.");
+            Add("Descompresores", "NanaZip", "M2Team.NanaZip", "Alternativa moderna a 7-Zip con interfaz adaptada a Windows 11 y buena integración con el explorador.");
+            Add("Descompresores", "PeaZip", "Giorgiotani.Peazip", "Gestor de archivos comprimidos gratuito con soporte para gran cantidad de formatos.");
+            Add("Descompresores", "Bandizip", "Bandisoft.Bandizip", "Compresor rápido y ligero con vista previa de archivos antes de extraer.");
+            Add("Descompresores", "WinZip", "Corel.WinZip", "Uno de los compresores de archivos más antiguos y conocidos, con versión de pago y gratuita.");
+            Add("Descompresores", "ExtractNow", "Nathan Moinvaziri.ExtractNow", "Herramienta sencilla para extraer varios archivos comprimidos a la vez en lote.");
 
             // ---- Ofimática ----
-            Add("Ofimática", "LibreOffice", "TheDocumentFoundation.LibreOffice");
-            Add("Ofimática", "ONLYOFFICE Desktop Editors", "ONLYOFFICE.DesktopEditors");
-            Add("Ofimática", "Apache OpenOffice", "Apache.OpenOffice");
-            Add("Ofimática", "WPS Office", "Kingsoft.WPSOffice");
-            Add("Ofimática", "Microsoft 365", "Microsoft.Office");
-            Add("Ofimática", "Adobe Acrobat Reader", "Adobe.Acrobat.Reader.64-bit");
-            Add("Ofimática", "Foxit PDF Reader", "Foxit.FoxitReader");
-            Add("Ofimática", "SumatraPDF", "SumatraPDF.SumatraPDF");
-            Add("Ofimática", "PDF24 Creator", "PDF24.PDF24");
-            Add("Ofimática", "Notion", "Notion.Notion");
-            Add("Ofimática", "Obsidian", "Obsidian.Obsidian");
+            Add("Ofimática", "LibreOffice", "TheDocumentFoundation.LibreOffice", "Suite ofimática gratuita y de código abierto, alternativa completa a Microsoft Office.");
+            Add("Ofimática", "ONLYOFFICE Desktop Editors", "ONLYOFFICE.DesktopEditors", "Suite ofimática con muy buena compatibilidad de formato con Word, Excel y PowerPoint.");
+            Add("Ofimática", "Apache OpenOffice", "Apache.OpenOffice", "Suite ofimática gratuita, predecesora de LibreOffice, con procesador de texto, hojas de cálculo y más.");
+            Add("Ofimática", "WPS Office", "Kingsoft.WPSOffice", "Suite ofimática ligera con interfaz muy parecida a Microsoft Office.");
+            Add("Ofimática", "Microsoft 365", "Microsoft.Office", "Instalador de Word, Excel, PowerPoint y el resto de Office (requiere suscripción/licencia).");
+            Add("Ofimática", "Adobe Acrobat Reader", "Adobe.Acrobat.Reader.64-bit", "Lector de PDF estándar de Adobe, con firma y anotación básica de documentos.");
+            Add("Ofimática", "Foxit PDF Reader", "Foxit.FoxitReader", "Lector de PDF rápido y ligero, alternativa a Adobe Reader.");
+            Add("Ofimática", "SumatraPDF", "SumatraPDF.SumatraPDF", "Lector de PDF (y otros formatos como ePub o CBZ) minimalista y muy rápido de abrir.");
+            Add("Ofimática", "PDF24 Creator", "PDF24.PDF24", "Herramienta para crear, unir, dividir y convertir archivos PDF.");
+            Add("Ofimática", "Notion", "Notion.Notion", "App de notas, documentos y organización de proyectos todo en uno.");
+            Add("Ofimática", "Obsidian", "Obsidian.Obsidian", "App de notas en Markdown enlazadas entre sí, muy usada para una segunda memoria o base de conocimiento.");
+            Add("Ofimática", "WordCraft", "ArtCraft.WordCraft", "Procesador de texto de la suite ArtCraft (getartcraft.com), de código abierto y gratuito.");
+            Add("Ofimática", "GridCraft", "ArtCraft.GridCraft", "Hoja de cálculo y análisis de datos de la suite ArtCraft, de código abierto y gratuita.");
+            Add("Ofimática", "DeckCraft", "ArtCraft.DeckCraft", "Editor de presentaciones de la suite ArtCraft, de código abierto y gratuito.");
+            Add("Ofimática", "PdfCraft", "ArtCraft.PdfCraft", "Editor y gestor de documentos PDF de la suite ArtCraft, de código abierto y gratuito.");
 
             // ---- IA ----
-            Add("IA", "ChatGPT (Desktop)", "OpenAI.ChatGPT");
-            Add("IA", "Claude (Desktop)", "Anthropic.Claude");
-            Add("IA", "Ollama", "Ollama.Ollama");
-            Add("IA", "LM Studio", "ElementLabs.LMStudio");
-            Add("IA", "GPT4All", "Nomic.GPT4All");
-            Add("IA", "Jan", "Jan.Jan");
-            Add("IA", "Msty", "Msty.Msty");
-            Add("IA", "AnythingLLM", "Mintplex-Labs.AnythingLLM");
-            Add("IA", "Cursor", "Anysphere.Cursor");
-            Add("IA", "Perplexity", "Perplexity.Perplexity");
+            Add("IA", "ChatGPT (Desktop)", "OpenAI.ChatGPT", "App de escritorio del asistente de IA ChatGPT de OpenAI.");
+            Add("IA", "Claude (Desktop)", "Anthropic.Claude", "App de escritorio del asistente de IA Claude de Anthropic.");
+            Add("IA", "Ollama", "Ollama.Ollama", "Herramienta para ejecutar modelos de IA (LLMs) de forma local en tu propio equipo, sin depender de la nube.");
+            Add("IA", "LM Studio", "ElementLabs.LMStudio", "Interfaz gráfica para descargar y ejecutar modelos de lenguaje (LLMs) en local.");
+            Add("IA", "GPT4All", "Nomic.GPT4All", "App para ejecutar chatbots de IA en local, sin conexión a internet ni cuenta en la nube.");
+            Add("IA", "Jan", "Jan.Jan", "Alternativa de código abierto a ChatGPT que corre modelos de IA 100% en local.");
+            Add("IA", "Msty", "Msty.Msty", "Cliente de chat con IA que permite usar modelos locales u online desde una misma interfaz.");
+            Add("IA", "AnythingLLM", "Mintplex-Labs.AnythingLLM", "Plataforma para montar un chatbot de IA que responde preguntas sobre tus propios documentos.");
+            Add("IA", "Cursor", "Anysphere.Cursor", "Editor de código basado en VS Code con un asistente de IA integrado para programar.");
+            Add("IA", "Perplexity", "Perplexity.Perplexity", "App de escritorio del buscador con IA Perplexity, que responde con fuentes citadas.");
 
             // ---- Multimedia ----
-            Add("Multimedia", "VLC Media Player", "VideoLAN.VLC");
-            Add("Multimedia", "MPC-HC", "clsid2.mpc-hc");
-            Add("Multimedia", "K-Lite Codec Pack", "CodecGuide.K-LiteCodecPack.Standard");
-            Add("Multimedia", "OBS Studio", "OBSProject.OBSStudio");
-            Add("Multimedia", "Audacity", "Audacity.Audacity");
-            Add("Multimedia", "HandBrake", "HandBrake.HandBrake");
-            Add("Multimedia", "GIMP", "GIMP.GIMP");
-            Add("Multimedia", "Krita", "KDE.Krita");
-            Add("Multimedia", "Inkscape", "Inkscape.Inkscape");
-            Add("Multimedia", "paint.net", "dotPDN.paintdotnet");
-            Add("Multimedia", "IrfanView", "IrfanSkiljan.IrfanView");
-            Add("Multimedia", "Blender", "BlenderFoundation.Blender");
-            Add("Multimedia", "Kdenlive", "KDE.Kdenlive");
-            Add("Multimedia", "Shotcut", "Meltytech.Shotcut");
-            Add("Multimedia", "ShareX", "ShareX.ShareX");
-            Add("Multimedia", "Greenshot", "Greenshot.Greenshot");
+            Add("Multimedia", "VLC Media Player", "VideoLAN.VLC", "Reproductor multimedia universal que abre prácticamente cualquier formato de vídeo o audio sin codecs extra.");
+            Add("Multimedia", "MPC-HC", "clsid2.mpc-hc", "Reproductor de vídeo ligero para Windows, muy usado junto a packs de codecs.");
+            Add("Multimedia", "K-Lite Codec Pack", "CodecGuide.K-LiteCodecPack.Standard", "Paquete de codecs que permite reproducir casi cualquier formato de vídeo/audio en reproductores de Windows.");
+            Add("Multimedia", "OBS Studio", "OBSProject.OBSStudio", "Software gratuito de grabación y retransmisión en directo (streaming), muy usado para Twitch/YouTube.");
+            Add("Multimedia", "Audacity", "Audacity.Audacity", "Editor de audio gratuito y de código abierto para grabar y editar sonido.");
+            Add("Multimedia", "HandBrake", "HandBrake.HandBrake", "Conversor de vídeo gratuito para cambiar formato, comprimir o adaptar vídeos a otros dispositivos.");
+            Add("Multimedia", "GIMP", "GIMP.GIMP", "Editor de imágenes de código abierto, la alternativa gratuita más completa a Photoshop.");
+            Add("Multimedia", "Krita", "KDE.Krita", "Programa de dibujo y pintura digital gratuito, muy usado por ilustradores y artistas de cómic/concept art.");
+            Add("Multimedia", "Inkscape", "Inkscape.Inkscape", "Editor de gráficos vectoriales gratuito, alternativa a Adobe Illustrator.");
+            Add("Multimedia", "paint.net", "dotPDN.paintdotnet", "Editor de imágenes sencillo para Windows, a medio camino entre Paint y Photoshop.");
+            Add("Multimedia", "IrfanView", "IrfanSkiljan.IrfanView", "Visor de imágenes muy ligero y rápido, con conversión básica por lotes.");
+            Add("Multimedia", "Blender", "BlenderFoundation.Blender", "Software gratuito de modelado, animación y renderizado 3D de nivel profesional.");
+            Add("Multimedia", "Kdenlive", "KDE.Kdenlive", "Editor de vídeo gratuito y de código abierto, con funciones de nivel semiprofesional.");
+            Add("Multimedia", "Shotcut", "Meltytech.Shotcut", "Editor de vídeo gratuito multiplataforma, sencillo de usar para montajes básicos.");
+            Add("Multimedia", "ShareX", "ShareX.ShareX", "Herramienta gratuita de capturas de pantalla y grabación con subida automática a la nube.");
+            Add("Multimedia", "Greenshot", "Greenshot.Greenshot", "Herramienta ligera de capturas de pantalla con anotaciones rápidas.");
+            Add("Multimedia", "SoundCraft", "ArtCraft.SoundCraft", "Estación de audio digital (DAW) de la suite ArtCraft para grabar y mezclar sonido, de código abierto y gratuita.");
 
             // ---- Editar Fotos ----
-            Add("Editar Fotos", "GIMP", "GIMP.GIMP");
-            Add("Editar Fotos", "Krita", "KDE.Krita");
-            Add("Editar Fotos", "paint.net", "dotPDN.paintdotnet");
-            Add("Editar Fotos", "darktable", "darktable.darktable");
-            Add("Editar Fotos", "RawTherapee", "RawTherapee.RawTherapee");
-            Add("Editar Fotos", "XnView MP", "XnSoft.XnViewMP");
-            Add("Editar Fotos", "Inkscape", "Inkscape.Inkscape");
-            Add("Editar Fotos", "PhotoScape X", "PhotoScape.PhotoScapeX");
-            Add("Editar Fotos", "Adobe Creative Cloud", "Adobe.CreativeCloud");
+            Add("Editar Fotos", "GIMP", "GIMP.GIMP", "Editor de imágenes de código abierto, la alternativa gratuita más completa a Photoshop.");
+            Add("Editar Fotos", "Krita", "KDE.Krita", "Programa de dibujo y pintura digital gratuito, muy usado por ilustradores y artistas de cómic/concept art.");
+            Add("Editar Fotos", "paint.net", "dotPDN.paintdotnet", "Editor de imágenes sencillo para Windows, a medio camino entre Paint y Photoshop.");
+            Add("Editar Fotos", "darktable", "darktable.darktable", "Revelador de fotos RAW gratuito, pensado para fotógrafos como alternativa a Adobe Lightroom.");
+            Add("Editar Fotos", "RawTherapee", "RawTherapee.RawTherapee", "Revelador de RAW gratuito con control muy fino sobre exposición, color y detalle.");
+            Add("Editar Fotos", "XnView MP", "XnSoft.XnViewMP", "Visor y organizador de imágenes con soporte para cientos de formatos y edición básica.");
+            Add("Editar Fotos", "Inkscape", "Inkscape.Inkscape", "Editor de gráficos vectoriales gratuito, alternativa a Adobe Illustrator.");
+            Add("Editar Fotos", "PhotoScape X", "PhotoScape.PhotoScapeX", "Editor de fotos todo en uno con retoque, collage, filtros y conversión por lotes.");
+            Add("Editar Fotos", "Adobe Creative Cloud", "Adobe.CreativeCloud", "Instalador/gestor de las apps de Adobe (Photoshop, Illustrator, Premiere...), requiere suscripción.");
+            Add("Editar Fotos", "LightCraft", "ArtCraft.LightCraft", "Organizador y revelador de fotos RAW de la suite ArtCraft, alternativa a Lightroom, de código abierto y gratuito.");
+            Add("Editar Fotos", "PhotoCraft", "ArtCraft.PhotoCraft", "Editor de imágenes de la suite ArtCraft, pensado como alternativa directa a Photoshop; de código abierto y gratuito.");
+
+            // ---- Arte Digital ----
+            // Apps sueltas de la suite Craft (https://getartcraft.com/), cada una
+            // seleccionable por separado, sin forzar a instalar toda la suite.
+            Add("Arte Digital", "Krita", "KDE.Krita", "Programa de dibujo y pintura digital gratuito, muy usado por ilustradores y artistas de cómic/concept art.");
+            Add("Arte Digital", "GIMP", "GIMP.GIMP", "Editor de imágenes de código abierto, la alternativa gratuita más completa a Photoshop.");
+            Add("Arte Digital", "Inkscape", "Inkscape.Inkscape", "Editor de gráficos vectoriales gratuito, alternativa a Adobe Illustrator.");
+            Add("Arte Digital", "Blender", "BlenderFoundation.Blender", "Software gratuito de modelado, animación y renderizado 3D de nivel profesional.");
+            Add("Arte Digital", "VectorCraft", "ArtCraft.VectorCraft", "Editor de ilustración vectorial de la suite ArtCraft, alternativa a Illustrator; de código abierto y gratuito.");
+            Add("Arte Digital", "TextureCraft", "ArtCraft.TextureCraft", "Programa de pintura de texturas 3D de la suite ArtCraft, útil para modelado y videojuegos; de código abierto y gratuito.");
+            Add("Arte Digital", "MaterialCraft", "ArtCraft.MaterialCraft", "Editor de materiales procedurales de la suite ArtCraft, para crear texturas realistas de forma no destructiva; de código abierto y gratuito.");
+            Add("Arte Digital", "FigCraft", "ArtCraft.FigCraft", "Herramienta de diseño de interfaces y prototipado de la suite ArtCraft, alternativa a Figma; de código abierto y gratuita.");
 
             // ---- Editar Videos ----
-            Add("Editar Videos", "DaVinci Resolve", "BlackmagicDesign.DaVinciResolve");
-            Add("Editar Videos", "Shotcut", "Meltytech.Shotcut");
-            Add("Editar Videos", "Kdenlive", "KDE.Kdenlive");
-            Add("Editar Videos", "OpenShot", "OpenShot.OpenShot");
-            Add("Editar Videos", "Avidemux", "Avidemux.Avidemux");
-            Add("Editar Videos", "LosslessCut", "mifi.lossless-cut");
-            Add("Editar Videos", "HandBrake", "HandBrake.HandBrake");
-            Add("Editar Videos", "CapCut", "Bytedance.CapCut");
-            Add("Editar Videos", "OBS Studio", "OBSProject.OBSStudio");
+            Add("Editar Videos", "DaVinci Resolve", "BlackmagicDesign.DaVinciResolve", "Editor de vídeo profesional gratuito con potente corrección de color, usado también en producciones de cine.");
+            Add("Editar Videos", "Shotcut", "Meltytech.Shotcut", "Editor de vídeo gratuito multiplataforma, sencillo de usar para montajes básicos.");
+            Add("Editar Videos", "Kdenlive", "KDE.Kdenlive", "Editor de vídeo gratuito y de código abierto, con funciones de nivel semiprofesional.");
+            Add("Editar Videos", "FilmCraft", "ArtCraft.FilmCraft", "Editor de vídeo de la suite ArtCraft, de código abierto y gratuito.");
+            Add("Editar Videos", "EffectCraft", "ArtCraft.EffectCraft", "Herramienta de gráficos en movimiento y efectos visuales (VFX) de la suite ArtCraft; de código abierto y gratuita.");
+            Add("Editar Videos", "OpenShot", "OpenShot.OpenShot", "Editor de vídeo gratuito y fácil de usar, pensado para quien empieza a editar.");
+            Add("Editar Videos", "Avidemux", "Avidemux.Avidemux", "Editor de vídeo sencillo pensado para cortar, filtrar y recodificar vídeos rápidamente.");
+            Add("Editar Videos", "LosslessCut", "mifi.lossless-cut", "Herramienta para cortar vídeos sin recodificar, por lo que el proceso es casi instantáneo y sin pérdida de calidad.");
+            Add("Editar Videos", "HandBrake", "HandBrake.HandBrake", "Conversor de vídeo gratuito para cambiar formato, comprimir o adaptar vídeos a otros dispositivos.");
+            Add("Editar Videos", "CapCut", "Bytedance.CapCut", "Editor de vídeo gratuito muy popular en redes sociales, fácil de usar y con muchos efectos listos.");
+            Add("Editar Videos", "OBS Studio", "OBSProject.OBSStudio", "Software gratuito de grabación y retransmisión en directo (streaming), muy usado para Twitch/YouTube.");
 
             // ---- Drivers (aplicaciones) ----
-            Add("Drivers", "Intel Driver & Support Assistant", "Intel.IntelDriverAndSupportAssistant");
-            Add("Drivers", "NVIDIA App", "Nvidia.NvidiaApp");
-            Add("Drivers", "NVIDIA GeForce Experience", "Nvidia.GeForceExperience");
-            Add("Drivers", "Display Driver Uninstaller (DDU)", "Wagnardsoft.DisplayDriverUninstaller");
-            Add("Drivers", "Snappy Driver Installer Origin", "GlennDelahoy.SnappyDriverInstallerOrigin");
-            Add("Drivers", "CPU-Z", "CPUID.CPU-Z");
-            Add("Drivers", "GPU-Z", "TechPowerUp.GPU-Z");
-            Add("Drivers", "HWMonitor", "CPUID.HWMonitor");
-            Add("Drivers", "HWiNFO", "REALiX.HWiNFO");
-            Add("Drivers", "CrystalDiskInfo", "CrystalDewWorld.CrystalDiskInfo");
-            Add("Drivers", "MSI Afterburner", "Guru3D.Afterburner");
+            Add("Drivers", "Intel Driver & Support Assistant", "Intel.IntelDriverAndSupportAssistant", "Herramienta oficial de Intel que detecta y actualiza automáticamente los drivers de tu hardware Intel.");
+            Add("Drivers", "NVIDIA App", "Nvidia.NvidiaApp", "App oficial de NVIDIA para actualizar drivers de tarjeta gráfica y ajustar opciones de juego.");
+            Add("Drivers", "NVIDIA GeForce Experience", "Nvidia.GeForceExperience", "Software clásico de NVIDIA para drivers, optimización de juegos y grabación con ShadowPlay.");
+            Add("Drivers", "Display Driver Uninstaller (DDU)", "Wagnardsoft.DisplayDriverUninstaller", "Herramienta para desinstalar por completo drivers de tarjeta gráfica antes de instalar otros limpios.");
+            Add("Drivers", "Snappy Driver Installer Origin", "GlennDelahoy.SnappyDriverInstallerOrigin", "Instalador masivo de drivers que detecta y actualiza el hardware del equipo de forma offline.");
+            Add("Drivers", "CPU-Z", "CPUID.CPU-Z", "Herramienta gratuita que muestra información detallada del procesador, placa base y memoria RAM.");
+            Add("Drivers", "GPU-Z", "TechPowerUp.GPU-Z", "Herramienta gratuita que muestra información detallada de la tarjeta gráfica.");
+            Add("Drivers", "HWMonitor", "CPUID.HWMonitor", "Monitoriza en tiempo real temperaturas, voltajes y velocidades de ventiladores del PC.");
+            Add("Drivers", "HWiNFO", "REALiX.HWiNFO", "Herramienta muy completa de diagnóstico y monitorización de todos los componentes del equipo.");
+            Add("Drivers", "CrystalDiskInfo", "CrystalDewWorld.CrystalDiskInfo", "Comprueba el estado de salud (S.M.A.R.T.) de discos duros y SSD.");
+            Add("Drivers", "MSI Afterburner", "Guru3D.Afterburner", "Herramienta de overclock y monitorización de tarjeta gráfica, compatible con casi cualquier marca.");
 
             // ---- Streaming ----
-            Add("Streaming", "Netflix", "Netflix.Netflix");
-            Add("Streaming", "Prime Video", "Amazon.PrimeVideo");
-            Add("Streaming", "Disney+", "Disney.DisneyPlus");
-            Add("Streaming", "Twitch", "Twitch.Twitch");
-            Add("Streaming", "Plex", "Plex.Plex");
-            Add("Streaming", "Jellyfin Media Player", "Jellyfin.JellyfinMediaPlayer");
-            Add("Streaming", "Kodi", "XBMCFoundation.Kodi");
-            Add("Streaming", "Stremio", "Stremio.Stremio");
-            Add("Streaming", "Streamlabs", "Streamlabs.Streamlabs");
+            Add("Streaming", "Netflix", "Netflix.Netflix", "App de escritorio del servicio de streaming de series y películas Netflix.");
+            Add("Streaming", "Prime Video", "Amazon.PrimeVideo", "App de escritorio del servicio de streaming de Amazon.");
+            Add("Streaming", "Disney+", "Disney.DisneyPlus", "App de escritorio del servicio de streaming de Disney, Pixar, Marvel y Star Wars.");
+            Add("Streaming", "Twitch", "Twitch.Twitch", "App de escritorio para ver directos de videojuegos y otros contenidos en Twitch.");
+            Add("Streaming", "Plex", "Plex.Plex", "Organiza y reproduce tu propia biblioteca de vídeos/música, también en streaming desde tu servidor.");
+            Add("Streaming", "Jellyfin Media Player", "Jellyfin.JellyfinMediaPlayer", "Cliente para Jellyfin, un servidor multimedia personal de código abierto (alternativa a Plex).");
+            Add("Streaming", "Kodi", "XBMCFoundation.Kodi", "Centro multimedia gratuito para organizar y reproducir toda tu colección de vídeo, música y fotos.");
+            Add("Streaming", "Stremio", "Stremio.Stremio", "Centro multimedia que organiza series, películas y canales desde distintas fuentes y add-ons.");
+            Add("Streaming", "Streamlabs", "Streamlabs.Streamlabs", "Software de streaming y grabación con overlays y alertas listas para usar en directos.");
 
             // ---- Gaming ----
-            Add("Gaming", "Steam", "Valve.Steam");
-            Add("Gaming", "Epic Games Launcher", "EpicGames.EpicGamesLauncher");
-            Add("Gaming", "EA app", "ElectronicArts.EADesktop");
-            Add("Gaming", "Ubisoft Connect", "Ubisoft.Connect");
-            Add("Gaming", "GOG Galaxy", "GOG.Galaxy");
-            Add("Gaming", "Battle.net", "Blizzard.BattleNet");
-            Add("Gaming", "Rockstar Games Launcher", "RockstarGames.RockstarGamesLauncher");
-            Add("Gaming", "itch.io", "ItchIo.Itch");
-            Add("Gaming", "Playnite", "Playnite.Playnite");
-            Add("Gaming", "Heroic Games Launcher", "HeroicGamesLauncher.HeroicGamesLauncher");
-            Add("Gaming", "Parsec", "Parsec.Parsec");
-            Add("Gaming", "Minecraft Launcher", "Mojang.MinecraftLauncher");
-            Add("Gaming", "Amazon Games", "Amazon.Games");
+            Add("Gaming", "Steam", "Valve.Steam", "La tienda y plataforma de videojuegos para PC más grande y usada del mundo.");
+            Add("Gaming", "Epic Games Launcher", "EpicGames.EpicGamesLauncher", "Tienda de videojuegos de Epic Games, conocida por sus juegos gratis semanales.");
+            Add("Gaming", "EA app", "ElectronicArts.EADesktop", "Launcher oficial de Electronic Arts para jugar a títulos como FIFA/EA Sports FC, Battlefield o Los Sims.");
+            Add("Gaming", "Ubisoft Connect", "Ubisoft.Connect", "Launcher oficial de Ubisoft para juegos como Assassin's Creed o Far Cry.");
+            Add("Gaming", "GOG Galaxy", "GOG.Galaxy", "Launcher de GOG, tienda especializada en juegos sin DRM.");
+            Add("Gaming", "Battle.net", "Blizzard.BattleNet", "Launcher oficial de Blizzard para juegos como World of Warcraft, Overwatch 2 o Diablo.");
+            Add("Gaming", "Rockstar Games Launcher", "RockstarGames.RockstarGamesLauncher", "Launcher oficial de Rockstar para juegos como GTA V o Red Dead Redemption 2.");
+            Add("Gaming", "itch.io", "ItchIo.Itch", "Launcher de itch.io, plataforma centrada en juegos indie y de desarrolladores independientes.");
+            Add("Gaming", "Playnite", "Playnite.Playnite", "Gestor de biblioteca de videojuegos que unifica Steam, Epic, GOG y otras tiendas en una sola interfaz.");
+            Add("Gaming", "Heroic Games Launcher", "HeroicGamesLauncher.HeroicGamesLauncher", "Launcher de código abierto para jugar títulos de Epic Games y GOG sin usar sus launchers oficiales.");
+            Add("Gaming", "Parsec", "Parsec.Parsec", "Herramienta de streaming de baja latencia para jugar en remoto o compartir partidas con amigos.");
+            Add("Gaming", "Minecraft Launcher", "Mojang.MinecraftLauncher", "Launcher oficial para jugar a Minecraft.");
+            Add("Gaming", "Amazon Games", "Amazon.Games", "Launcher de Amazon Games, incluye los juegos gratis mensuales de Prime Gaming.");
 
             // ---- Música ----
-            Add("Música", "Spotify", "Spotify.Spotify");
-            Add("Música", "iTunes", "Apple.iTunes");
-            Add("Música", "TIDAL", "TIDAL.TIDAL");
-            Add("Música", "Deezer", "Deezer.Deezer");
-            Add("Música", "YouTube Music", "th-ch.YouTubeMusic");
-            Add("Música", "AIMP", "AIMP.AIMP");
-            Add("Música", "foobar2000", "PeterPawlowski.foobar2000");
-            Add("Música", "MusicBee", "MusicBee.MusicBee");
-            Add("Música", "Winamp", "Winamp.Winamp");
-            Add("Música", "MusicBrainz Picard", "MetaBrainz.Picard");
+            Add("Música", "Spotify", "Spotify.Spotify", "Servicio de streaming de música más popular, con listas de reproducción y podcasts.");
+            Add("Música", "iTunes", "Apple.iTunes", "Reproductor y gestor de música de Apple, necesario para sincronizar con iPhone/iPod en Windows.");
+            Add("Música", "TIDAL", "TIDAL.TIDAL", "Servicio de streaming de música centrado en alta fidelidad (calidad de audio sin pérdida).");
+            Add("Música", "Deezer", "Deezer.Deezer", "Servicio de streaming de música con catálogo amplio y listas personalizadas.");
+            Add("Música", "YouTube Music", "th-ch.YouTubeMusic", "Cliente de escritorio no oficial para usar YouTube Music como una app nativa.");
+            Add("Música", "AIMP", "AIMP.AIMP", "Reproductor de música ligero con ecualizador avanzado, alternativa clásica a Winamp.");
+            Add("Música", "foobar2000", "PeterPawlowski.foobar2000", "Reproductor de música muy personalizable y ligero, popular entre audiófilos.");
+            Add("Música", "MusicBee", "MusicBee.MusicBee", "Reproductor y organizador de música local con gestión avanzada de etiquetas y biblioteca.");
+            Add("Música", "Winamp", "Winamp.Winamp", "El histórico reproductor de música de los 2000, de vuelta con soporte moderno.");
+            Add("Música", "MusicBrainz Picard", "MetaBrainz.Picard", "Herramienta para identificar y corregir automáticamente las etiquetas (metadatos) de tu música.");
 
             // ---- Chat ----
-            Add("Chat", "WhatsApp", "WhatsApp.WhatsApp");
-            Add("Chat", "Telegram Desktop", "Telegram.TelegramDesktop");
-            Add("Chat", "Discord", "Discord.Discord");
-            Add("Chat", "Signal", "OpenWhisperSystems.Signal");
-            Add("Chat", "Slack", "SlackTechnologies.Slack");
-            Add("Chat", "Microsoft Teams", "Microsoft.Teams");
-            Add("Chat", "Zoom", "Zoom.Zoom");
-            Add("Chat", "Skype", "Microsoft.Skype");
-            Add("Chat", "Element", "Element.Element");
-            Add("Chat", "Mozilla Thunderbird", "Mozilla.Thunderbird");
-            Add("Chat", "Viber", "Viber.Viber");
-            Add("Chat", "LINE", "LINE.LINE");
+            Add("Chat", "WhatsApp", "WhatsApp.WhatsApp", "App de escritorio de WhatsApp para chatear y hacer videollamadas vinculada a tu móvil.");
+            Add("Chat", "Telegram Desktop", "Telegram.TelegramDesktop", "App de escritorio de Telegram, mensajería rápida con canales y grupos grandes.");
+            Add("Chat", "Discord", "Discord.Discord", "App de chat de voz, vídeo y texto muy usada por comunidades de gaming y otros grupos.");
+            Add("Chat", "Signal", "OpenWhisperSystems.Signal", "App de mensajería centrada en la privacidad, con cifrado de extremo a extremo por defecto.");
+            Add("Chat", "Slack", "SlackTechnologies.Slack", "Plataforma de comunicación para equipos de trabajo, organizada por canales.");
+            Add("Chat", "Microsoft Teams", "Microsoft.Teams", "Plataforma de videollamadas y chat de Microsoft, integrada con Office 365.");
+            Add("Chat", "Zoom", "Zoom.Zoom", "App de videollamadas muy usada para reuniones y clases online.");
+            Add("Chat", "Skype", "Microsoft.Skype", "Clásica app de videollamadas y mensajería de Microsoft.");
+            Add("Chat", "Element", "Element.Element", "Cliente de mensajería para el protocolo descentralizado y cifrado Matrix.");
+            Add("Chat", "Mozilla Thunderbird", "Mozilla.Thunderbird", "Cliente de correo electrónico gratuito y de código abierto, de los creadores de Firefox.");
+            Add("Chat", "Viber", "Viber.Viber", "App de mensajería y llamadas gratuitas muy popular en algunos países de Europa del Este.");
+            Add("Chat", "LINE", "LINE.LINE", "App de mensajería muy popular en Japón y el sudeste asiático.");
         }
 
         private void InitializeComponentLayout()
@@ -534,20 +452,8 @@ namespace PCPI_Minimalist
             chipEstado = MakeChip(new Point(470, 4), 188, "ESTADO: ", out lblEstadoCaption, out lblEstadoValue, "EN ESPERA");
             chipSeleccionados = MakeChip(new Point(672, 4), 200, "SELECCIONADOS: ", out lblSelCaption, out lblSelValue, "0 / " + softwareList.Count);
 
-            // Botón CRT (derecha, en medio)
-            btnCrtToggle = new Button
-            {
-                Text = "[ CRT: ON ]",
-                Font = new Font("Consolas", 8.5F, FontStyle.Bold),
-                Size = new Size(120, 30),
-                Location = new Point(470, 42),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand
-            };
-            btnCrtToggle.Click += (s, e) => ToggleCrt();
-
             // Botones de tema (derecha, abajo)
-            themePanel = new Panel { Location = new Point(470, 82), Size = new Size(400, 32) };
+            themePanel = new Panel { Location = new Point(470, 42), Size = new Size(400, 32) };
             int btnX = 0;
             foreach (var t in themes)
             {
@@ -574,12 +480,11 @@ namespace PCPI_Minimalist
             headerPanel.Controls.Add(subtitleLabel);
             headerPanel.Controls.Add(chipEstado);
             headerPanel.Controls.Add(chipSeleccionados);
-            headerPanel.Controls.Add(btnCrtToggle);
             headerPanel.Controls.Add(themePanel);
 
             // ============ BARRA DE CATEGORÍAS (pestañas propias) ============
             panelCatBar = new Panel { Location = new Point(15, 172), Size = new Size(872, 50) };
-            int cols = 7, cbW = 122, cbH = 22, gap = 2;
+            int cols = 8, cbW = 106, cbH = 22, gap = 2;
             for (int i = 0; i < CategoryOrder.Length; i++)
             {
                 string cat = CategoryOrder[i];
@@ -612,7 +517,15 @@ namespace PCPI_Minimalist
             catListBox.ItemCheck += (s, e) =>
             {
                 if (catListBox.Items[e.Index] is SoftwareItem it)
-                    it.IsChecked = e.NewValue == CheckState.Checked;
+                {
+                    bool marcado = e.NewValue == CheckState.Checked;
+                    it.IsChecked = marcado;
+                    BeginInvoke((Action)(() =>
+                    {
+                        logTextBox.Clear();
+                        if (marcado) AppendLog(it.Name + ": " + it.Description);
+                    }));
+                }
                 BeginInvoke((Action)UpdateSelectedCount);
             };
 
@@ -824,7 +737,6 @@ namespace PCPI_Minimalist
             StyleButton(btnDeselectAll, theme);
             StyleButton(btnClearLog, theme);
             StyleButton(btnInstallAll, theme, true);
-            StyleButton(btnCrtToggle, theme);
 
             foreach (Control ctrl in themePanel.Controls)
                 if (ctrl is Button b) StyleButton(b, theme);
@@ -850,58 +762,6 @@ namespace PCPI_Minimalist
             btn.ForeColor = isHighlight ? theme.Background : theme.Accent;
             btn.FlatAppearance.BorderColor = theme.Border;
             btn.FlatAppearance.BorderSize = 1;
-        }
-
-        // ================= OVERLAY CRT =================
-        protected override void OnShown(EventArgs e)
-        {
-            base.OnShown(e);
-            try
-            {
-                crtOverlay = new CrtOverlay(this);
-                crtOverlay.Show(this);
-                crtOverlay.Enabled = false;   // Show(owner) rechaza formularios deshabilitados
-            }
-            catch
-            {
-                crtOverlay = null;
-                AppendLog("OVERLAY CRT NO DISPONIBLE EN ESTE EQUIPO.", true);
-            }
-
-            this.Move += (s, ev) => SyncCrtOverlay();
-            this.Resize += (s, ev) => SyncCrtOverlay();
-            this.LocationChanged += (s, ev) => SyncCrtOverlay();
-            this.SizeChanged += (s, ev) => SyncCrtOverlay();
-            this.Activated += (s, ev) => SyncCrtOverlay();
-            SyncCrtOverlay();
-        }
-
-        protected override void OnFormClosing(FormClosingEventArgs e)
-        {
-            crtOverlay?.Close();
-            base.OnFormClosing(e);
-        }
-
-        private void SyncCrtOverlay()
-        {
-            if (crtOverlay == null || crtOverlay.IsDisposed) return;
-            if (!crtEnabled || WindowState == FormWindowState.Minimized || !Visible)
-            {
-                crtOverlay.StopFx();
-                return;
-            }
-            crtOverlay.SyncTo(RectangleToScreen(ClientRectangle));
-            crtOverlay.StartFx();
-            crtOverlay.BringToFront();
-        }
-
-        private void ToggleCrt()
-        {
-            crtEnabled = !crtEnabled;
-            btnCrtToggle.Text = crtEnabled ? "[ CRT: ON ]" : "[ CRT: OFF ]";
-            SyncCrtOverlay();
-            SaveConfig();   // recuerda el estado del CRT para la próxima sesión
-            AppendLog($"EFECTO RETRO CRT: {(crtEnabled ? "ACTIVADO" : "DESACTIVADO")}");
         }
 
         private void SetAllChecks(bool state)
@@ -966,16 +826,38 @@ namespace PCPI_Minimalist
             AppendLog("==========================================================");
 
             int okCount = 0, failCount = 0, n = 0;
+            var fallidos = new List<string>();
+            const int maxIntentos = 3;
             foreach (var item in seleccionados)
             {
                 n++;
                 AppendLog($"[{n}/{seleccionados.Count}] {item.Name}");
-                bool success = await RunWithProgressAsync(item);
-                if (success) okCount++; else failCount++;
+
+                bool success = false;
+                int lastCode = -1;
+                for (int intento = 1; intento <= maxIntentos; intento++)
+                {
+                    if (intento > 1)
+                    {
+                        AppendLog($"      reintentando ({intento}/{maxIntentos})...");
+                        await Task.Delay(2500);
+                    }
+                    lastCode = await RunWithProgressAsync(item, intento, maxIntentos);
+                    success = lastCode == 0 || IsAlreadyInstalled(lastCode);
+                    if (success || !IsRetryable(lastCode)) break;
+                }
+
+                if (success) okCount++;
+                else { failCount++; fallidos.Add(item.Name); }
             }
 
             AppendLog("==========================================================");
             AppendLog($"PROCESO FINALIZADO. OK: {okCount}  ·  FALLOS: {failCount}", failCount > 0);
+            if (fallidos.Count > 0)
+            {
+                AppendLog("Programas que no se pudieron instalar (tras reintentos):", true);
+                foreach (var nombre in fallidos) AppendLog("   · " + nombre, true);
+            }
             AppendLog("==========================================================");
             SetBusy(false, "EN ESPERA");
         }
@@ -1063,11 +945,12 @@ namespace PCPI_Minimalist
             progressLineStart = -1;
         }
 
-        private async Task<bool> RunWithProgressAsync(SoftwareItem item)
+        private async Task<int> RunWithProgressAsync(SoftwareItem item, int intento = 1, int maxIntentos = 1)
         {
             ProgressBegin();
             int pct = 0;
-            ProgressUpdate(BuildBar(pct) + "  " + item.Name, currentTheme.Accent);
+            string etiqueta = item.Name + (maxIntentos > 1 ? $"  (intento {intento}/{maxIntentos})" : "");
+            ProgressUpdate(BuildBar(pct) + "  " + etiqueta, currentTheme.Accent);
 
             // Guarda las últimas líneas útiles de winget para mostrarlas si falla.
             var tail = new Queue<string>();
@@ -1111,9 +994,9 @@ namespace PCPI_Minimalist
             }
             catch (Exception ex)
             {
-                ProgressUpdate(BuildBar(pct) + "  " + item.Name + "  ·  ERROR: " + ex.Message, Color.Red);
+                ProgressUpdate(BuildBar(pct) + "  " + etiqueta + "  ·  ERROR: " + ex.Message, Color.Red);
                 ProgressEnd();
-                return false;
+                return -1;
             }
 
             // winget no da % fiable al redirigir su salida -> se estima y se completa al terminar
@@ -1123,25 +1006,25 @@ namespace PCPI_Minimalist
                 if (tcs.Task.IsCompleted) break;
                 pct += Math.Max(1, (93 - pct) / 10);
                 if (pct > 93) pct = 93;
-                ProgressUpdate(BuildBar(pct) + "  " + item.Name, currentTheme.Accent);
+                ProgressUpdate(BuildBar(pct) + "  " + etiqueta, currentTheme.Accent);
             }
 
             int code = tcs.Task.Result;
 
             if (code == 0)
             {
-                ProgressUpdate(BuildBar(100) + "  " + item.Name + "  ·  OK", currentTheme.Accent);
+                ProgressUpdate(BuildBar(100) + "  " + etiqueta + "  ·  OK", currentTheme.Accent);
                 ProgressEnd();
             }
             else if (IsAlreadyInstalled(code))
             {
-                ProgressUpdate(BuildBar(100) + "  " + item.Name + "  ·  YA INSTALADO", currentTheme.Accent);
+                ProgressUpdate(BuildBar(100) + "  " + etiqueta + "  ·  YA INSTALADO", currentTheme.Accent);
                 ProgressEnd();
             }
             else
             {
                 string why = WingetExplain(code);
-                ProgressUpdate(BuildBar(pct) + "  " + item.Name + "  ·  ERROR (" + code + ")" + (why.Length > 0 ? " " + why : ""), Color.Red);
+                ProgressUpdate(BuildBar(pct) + "  " + etiqueta + "  ·  ERROR (" + code + ")" + (why.Length > 0 ? " " + why : ""), Color.Red);
                 ProgressEnd();
                 string[] snap;
                 lock (tail) snap = tail.ToArray();
@@ -1149,7 +1032,25 @@ namespace PCPI_Minimalist
             }
 
             try { p.Dispose(); } catch { }
-            return code == 0 || IsAlreadyInstalled(code);
+            return code;
+        }
+
+        // Códigos transitorios (red/descarga/bloqueo temporal) donde reintentar tiene sentido.
+        // No se reintenta si requiere admin, si no hay instalador aplicable, o si se canceló a mano.
+        private static bool IsRetryable(int code)
+        {
+            switch (code)
+            {
+                case unchecked((int)0x8A150102): // descarga fallida (sin conexion?)
+                case unchecked((int)0x8A150011): // hash del instalador no coincide (manifiesto desfasado)
+                case unchecked((int)0x8A150014): // hay otra instalacion en curso
+                case 1603:                       // fallo del instalador MSI (a veces transitorio)
+                case 1618:                       // otra instalacion MSI en curso
+                case -1:                         // no se pudo lanzar el proceso
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         // winget: "ya instalado" / "no hay actualizacion aplicable" -> para PCPI es un OK.

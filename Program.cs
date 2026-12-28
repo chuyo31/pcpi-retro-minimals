@@ -25,7 +25,6 @@ namespace PCPI_Minimalist
     // Estructura para los programas
     public class SoftwareItem
     {
-        public string Category { get; set; }
         public string Name { get; set; }
         public string Description { get; set; }
         public string Command { get; set; }
@@ -45,8 +44,8 @@ namespace PCPI_Minimalist
 |  __/| |___|  __/| |
 |_|    \____|_|  |___|";
 
-        // Versión visible de la app. Cambiar SOLO aquí (y en el .exe con -p:Version=x).
-        private const string APP_VERSION = "0.0.7";
+        // Versión visible de la app. Cambiar aquí y en <Version> de PCPI.csproj (versión del .exe).
+        private const string APP_VERSION = "0.0.8";
         private const string TAGLINE = "v" + APP_VERSION + "  ENGINE";
         private const string CREDIT = "hecho con ❤️ by_Chuyo31";
 
@@ -77,7 +76,7 @@ namespace PCPI_Minimalist
         private readonly List<Button> catButtons = new List<Button>();
         private readonly List<Button> driverButtons = new List<Button>();
         private string currentCategory;
-        private readonly Font tabFont = new Font("Consolas", 8F, FontStyle.Bold);
+        private readonly Font tabFont = new Font("Consolas", 7.5F, FontStyle.Bold);
         private RichTextBox logTextBox;
         private Button btnInstallAll;
         private Button btnSelectAll;
@@ -94,8 +93,10 @@ namespace PCPI_Minimalist
         private List<ColorTheme> themes;
         private ColorTheme currentTheme;
 
-        // Lista de programas
+        // Lista de programas (sin repetidos) y contenido de cada pestaña.
+        // Un programa que sale en varias pestañas es el MISMO objeto en todas.
         private List<SoftwareItem> softwareList;
+        private Dictionary<string, List<SoftwareItem>> categoryItems;
 
         public MainForm()
         {
@@ -150,28 +151,66 @@ namespace PCPI_Minimalist
         private static readonly string[] CategoryOrder =
         {
             "Antivirus", "Navegadores", "Descompresores", "Ofimática", "IA",
+            "Desarrollo", "Acceso Remoto",
             "Multimedia", "Editar Fotos", "Editar Videos", "Arte Digital", "Drivers", DRIVERS_BACKUP,
             "Streaming", "Gaming", "Música", "Chat"
         };
 
+        // FileZilla no está en winget: su autor no permite que los gestores de paquetes descarguen de
+        // sus servidores. Se usa el paquete de Chocolatey (última versión), que trae dentro el
+        // instalador oficial, y solo se ejecuta si lleva la firma digital válida del autor.
+        // Va entre comillas dobles en cmd.exe: no usar aquí comillas dobles ni el signo de porcentaje.
+        // Devuelve los códigos de winget equivalentes para que el resto de PCPI los entienda.
+        private static readonly string FileZillaCommand =
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
+            "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+            "$keys='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; " +
+            "if (Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'FileZilla*' -and $_.DisplayName -notlike '*Server*' }) { exit " + unchecked((int)0x8A150061) + " }; " +
+            "$code=1; $dir=Join-Path $env:TEMP ('PCPI_' + [guid]::NewGuid().ToString('N')); " +
+            "try { " +
+                "[void](New-Item -ItemType Directory $dir); $zip=Join-Path $dir 'filezilla.zip'; " +
+                "[Net.ServicePointManager]::SecurityProtocol='Tls12'; " +
+                "$code=" + unchecked((int)0x8A150008) + "; " +
+                "Invoke-WebRequest 'https://community.chocolatey.org/api/v2/package/filezilla' -OutFile $zip -UseBasicParsing; " +
+                "$code=1; Expand-Archive $zip (Join-Path $dir 'x'); " +
+                "$exe=@(Get-ChildItem (Join-Path $dir 'x\\tools') -Filter 'FileZilla_*_win64-setup.exe'); " +
+                "if ($exe.Count -ne 1) { throw 'El paquete no contiene el instalador esperado.' }; " +
+                "$sig=Get-AuthenticodeSignature $exe[0].FullName; " +
+                "if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Tim Kosse,*') { throw 'Firma digital no valida: instalacion cancelada por seguridad.' }; " +
+                "$code=(Start-Process $exe[0].FullName -ArgumentList '/S' -Wait -PassThru).ExitCode " +
+            "} catch { Write-Output $_.Exception.Message } " +
+            "finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }; " +
+            "exit $code\"";
+
         private void InitializeSoftwareList()
         {
             softwareList = new List<SoftwareItem>();
+            categoryItems = CategoryOrder.ToDictionary(c => c, c => new List<SoftwareItem>());
+            var byId = new Dictionary<string, SoftwareItem>(StringComparer.OrdinalIgnoreCase);
 
-            void Add(string cat, string name, string id, string desc) => softwareList.Add(new SoftwareItem
+            // command: solo para programas que no están en winget; si no se indica, se usa winget.
+            void Add(string cat, string name, string id, string desc, string command = null)
             {
-                Category = cat,
-                Name = name,
-                Description = desc,
-                // --disable-interactivity : nunca se queda esperando un [S/N] (PCPI no tiene consola);
-                //                           sin esto, un choque de hash del manifiesto -> -1978335215.
-                // --no-upgrade            : si el programa YA está instalado, no intenta actualizarlo
-                //                           (PCPI es un instalador post-formateo, no un actualizador);
-                //                           evita la ruta de "upgrade" que es la que suele fallar por hash.
-                Command = "winget install --id " + id +
-                          " -e --accept-source-agreements --accept-package-agreements" +
-                          " --disable-interactivity --no-upgrade"
-            });
+                if (!byId.TryGetValue(id, out var item))
+                {
+                    item = new SoftwareItem
+                    {
+                        Name = name,
+                        Description = desc,
+                        // --disable-interactivity : nunca se queda esperando un [S/N] (PCPI no tiene consola);
+                        //                           sin esto, un choque de hash del manifiesto -> -1978335215.
+                        // --no-upgrade            : si el programa YA está instalado, no intenta actualizarlo
+                        //                           (PCPI es un instalador post-formateo, no un actualizador);
+                        //                           evita la ruta de "upgrade" que es la que suele fallar por hash.
+                        Command = command ?? "winget install --id " + id +
+                                  " -e --accept-source-agreements --accept-package-agreements" +
+                                  " --disable-interactivity --no-upgrade"
+                    };
+                    byId.Add(id, item);
+                    softwareList.Add(item);
+                }
+                categoryItems[cat].Add(item);
+            }
 
             // ---- Antivirus ----
             Add("Antivirus", "Malwarebytes", "Malwarebytes.Malwarebytes", "Antimalware enfocado en limpiar virus, adware y PUPs que los antivirus tradicionales dejan pasar.");
@@ -235,6 +274,39 @@ namespace PCPI_Minimalist
             Add("IA", "AnythingLLM", "Mintplex-Labs.AnythingLLM", "Plataforma para montar un chatbot de IA que responde preguntas sobre tus propios documentos.");
             Add("IA", "Cursor", "Anysphere.Cursor", "Editor de código basado en VS Code con un asistente de IA integrado para programar.");
             Add("IA", "Perplexity", "Perplexity.Perplexity", "App de escritorio del buscador con IA Perplexity, que responde con fuentes citadas.");
+
+            // ---- Desarrollo ----
+            Add("Desarrollo", "Visual Studio Code", "Microsoft.VisualStudioCode", "Editor de código gratuito de Microsoft, ligero y ampliable con miles de extensiones.");
+            Add("Desarrollo", "Notepad++", "Notepad++.Notepad++", "Editor de texto y código muy ligero, con pestañas y resaltado de sintaxis; ideal como sustituto del Bloc de notas.");
+            Add("Desarrollo", "Git", "Git.Git", "Sistema de control de versiones imprescindible para programar; incluye la consola Git Bash.");
+            Add("Desarrollo", "GitHub Desktop", "GitHub.GitHubDesktop", "App oficial de GitHub para gestionar repositorios de forma visual, sin usar comandos.");
+            Add("Desarrollo", "Docker Desktop", "Docker.DockerDesktop", "Plataforma para crear y ejecutar contenedores en local (necesita WSL 2 o Hyper-V).");
+            Add("Desarrollo", "Podman Desktop", "RedHat.Podman-Desktop", "Alternativa gratuita y de código abierto a Docker Desktop para gestionar contenedores.");
+            Add("Desarrollo", "Cursor", "Anysphere.Cursor", "Editor de código basado en VS Code con un asistente de IA integrado para programar.");
+            Add("Desarrollo", "VSCodium", "VSCodium.VSCodium", "Versión de VS Code de código abierto, sin la telemetría ni la marca de Microsoft.");
+            Add("Desarrollo", "Sublime Text", "SublimeHQ.SublimeText.4", "Editor de código muy rápido y pulido; de pago, con prueba gratuita sin límite de tiempo.");
+            Add("Desarrollo", "TortoiseGit", "TortoiseGit.TortoiseGit", "Integra Git en el menú contextual del Explorador de Windows (requiere tener Git instalado).");
+            Add("Desarrollo", "GitHub CLI", "GitHub.cli", "Herramienta oficial de GitHub para gestionar repositorios, issues y pull requests desde la terminal.");
+            Add("Desarrollo", "Windows Terminal", "Microsoft.WindowsTerminal", "Terminal moderna de Microsoft con pestañas para PowerShell, CMD y WSL.");
+            Add("Desarrollo", "Python 3.13", "Python.Python.3.13", "Lenguaje de programación muy popular para scripts, datos, IA y automatización.");
+            Add("Desarrollo", "Node.js (LTS)", "OpenJS.NodeJS.LTS", "Entorno para ejecutar JavaScript fuera del navegador, en su versión de soporte prolongado; incluye npm.");
+            Add("Desarrollo", "Postman", "Postman.Postman", "Herramienta para probar y documentar APIs de forma visual.");
+            Add("Desarrollo", "DBeaver Community", "DBeaver.DBeaver.Community", "Cliente gratuito para gestionar bases de datos (MySQL, PostgreSQL, SQLite, SQL Server...).");
+
+            // ---- Acceso Remoto (escritorio remoto, VPN, SSH y transferencia de archivos) ----
+            // RustDesk no está en winget (comprobado dic-2026).
+            Add("Acceso Remoto", "AnyDesk", "AnyDesk.AnyDesk", "Escritorio remoto ligero y rápido para controlar o dar soporte a otros equipos.");
+            Add("Acceso Remoto", "TeamViewer", "TeamViewer.TeamViewer", "Control remoto y asistencia a distancia muy conocido, gratuito para uso personal.");
+            Add("Acceso Remoto", "RealVNC Viewer", "RealVNC.VNCViewer", "Cliente para conectarse y controlar equipos remotos con servidor VNC.");
+            Add("Acceso Remoto", "Parsec", "Parsec.Parsec", "Herramienta de streaming de baja latencia para jugar en remoto o compartir partidas con amigos.");
+            Add("Acceso Remoto", "Tailscale", "Tailscale.Tailscale", "VPN en malla basada en WireGuard que conecta tus equipos entre sí de forma segura y casi sin configuración.");
+            Add("Acceso Remoto", "ZeroTier One", "ZeroTier.ZeroTierOne", "Crea redes virtuales privadas para conectar equipos distantes como si estuvieran en la misma red local.");
+            Add("Acceso Remoto", "WireGuard", "WireGuard.WireGuard", "Cliente oficial de la VPN WireGuard, moderna, rápida y de código abierto.");
+            Add("Acceso Remoto", "FileZilla", "filezilla", "Cliente FTP, FTPS y SFTP gratuito y de código abierto, el más conocido para subir archivos a servidores.", FileZillaCommand);
+            Add("Acceso Remoto", "WinSCP", "WinSCP.WinSCP", "Cliente gratuito de SFTP, FTP y SCP para transferir archivos con servidores; alternativa a FileZilla.");
+            Add("Acceso Remoto", "Cyberduck", "Iterate.Cyberduck", "Cliente de código abierto para FTP, SFTP y almacenamiento en la nube (S3, Google Drive, Dropbox...).");
+            Add("Acceso Remoto", "PuTTY", "PuTTY.PuTTY", "Cliente SSH y Telnet clásico y muy ligero para conectarse a servidores.");
+            Add("Acceso Remoto", "MobaXterm", "Mobatek.MobaXterm", "Terminal todo en uno con SSH, SFTP, RDP, VNC y servidor X11 integrado.");
 
             // ---- Multimedia ----
             Add("Multimedia", "VLC Media Player", "VideoLAN.VLC", "Reproductor multimedia universal que abre prácticamente cualquier formato de vídeo o audio sin codecs extra.");
@@ -484,7 +556,7 @@ namespace PCPI_Minimalist
 
             // ============ BARRA DE CATEGORÍAS (pestañas propias) ============
             panelCatBar = new Panel { Location = new Point(15, 172), Size = new Size(872, 50) };
-            int cols = 8, cbW = 106, cbH = 22, gap = 2;
+            int cols = 9, cbW = 95, cbH = 22, gap = 2;   // 2 filas: caben hasta 18 pestañas
             for (int i = 0; i < CategoryOrder.Length; i++)
             {
                 string cat = CategoryOrder[i];
@@ -580,8 +652,8 @@ namespace PCPI_Minimalist
             panelDrivers.Controls.Add(btnDriversRestore);
 
             // ================= ACCIONES =================
-            btnSelectAll = CreateButton("[ X ] MARCAR TODOS", new Point(15, 444), new Size(190, 35), (s, e) => SetAllChecks(true));
-            btnDeselectAll = CreateButton("[   ] DESMARCAR TODOS", new Point(215, 444), new Size(205, 35), (s, e) => SetAllChecks(false));
+            btnSelectAll = CreateButton("[ X ] MARCAR PESTAÑA", new Point(15, 444), new Size(190, 35), (s, e) => CheckCurrentTab());
+            btnDeselectAll = CreateButton("[   ] DESMARCAR TODOS", new Point(215, 444), new Size(205, 35), (s, e) => UncheckAll());
             btnClearLog = CreateButton("[ LIMPIAR ]", new Point(430, 444), new Size(120, 35), (s, e) => { logTextBox.Clear(); AppendLog("CONSOLA LIMPIADA."); });
             btnInstallAll = CreateButton(">>> INSTALAR SELECCIONADOS <<<", new Point(562, 444), new Size(325, 35), async (s, e) => await StartInstallationProcess());
 
@@ -622,7 +694,7 @@ namespace PCPI_Minimalist
             {
                 catListBox.BeginUpdate();
                 catListBox.Items.Clear();
-                foreach (var it in softwareList.Where(i => i.Category == cat))
+                foreach (var it in categoryItems[cat])
                     catListBox.Items.Add(it, it.IsChecked);
                 catListBox.EndUpdate();
             }
@@ -764,11 +836,24 @@ namespace PCPI_Minimalist
             btn.FlatAppearance.BorderSize = 1;
         }
 
-        private void SetAllChecks(bool state)
+        // Marca solo los programas de la pestaña visible (en Drivers Backup no hay lista).
+        private void CheckCurrentTab()
         {
-            foreach (var it in softwareList) it.IsChecked = state;
+            if (currentCategory == DRIVERS_BACKUP) return;
+            SetVisibleChecks(true);
+        }
+
+        // Desmarca los programas de TODAS las pestañas.
+        private void UncheckAll()
+        {
+            foreach (var it in softwareList) it.IsChecked = false;
+            SetVisibleChecks(false);
+        }
+
+        private void SetVisibleChecks(bool state)
+        {
             for (int i = 0; i < catListBox.Items.Count; i++)
-                catListBox.SetItemChecked(i, state);
+                catListBox.SetItemChecked(i, state);   // ItemCheck actualiza IsChecked
             UpdateSelectedCount();
         }
 
@@ -843,7 +928,7 @@ namespace PCPI_Minimalist
                         await Task.Delay(2500);
                     }
                     lastCode = await RunWithProgressAsync(item, intento, maxIntentos);
-                    success = lastCode == 0 || IsAlreadyInstalled(lastCode);
+                    success = lastCode == 0 || IsAlreadyInstalled(lastCode) || IsRebootPending(lastCode);
                     if (success || !IsRetryable(lastCode)) break;
                 }
 
@@ -1021,11 +1106,18 @@ namespace PCPI_Minimalist
                 ProgressUpdate(BuildBar(100) + "  " + etiqueta + "  ·  YA INSTALADO", currentTheme.Accent);
                 ProgressEnd();
             }
+            else if (IsRebootPending(code))
+            {
+                ProgressUpdate(BuildBar(100) + "  " + etiqueta + "  ·  OK (reinicia el equipo para terminar)", currentTheme.Accent);
+                ProgressEnd();
+            }
             else
             {
                 string why = WingetExplain(code);
                 ProgressUpdate(BuildBar(pct) + "  " + etiqueta + "  ·  ERROR (" + code + ")" + (why.Length > 0 ? " " + why : ""), Color.Red);
                 ProgressEnd();
+                // La salida puede llegar algo despues de que termine el proceso; se espera como mucho 1 s.
+                try { await Task.WhenAny(p.WaitForExitAsync(), Task.Delay(1000)); } catch { }
                 string[] snap;
                 lock (tail) snap = tail.ToArray();
                 foreach (var l in snap) LogUI("      " + l, true);
@@ -1035,15 +1127,17 @@ namespace PCPI_Minimalist
             return code;
         }
 
+        // El significado de cada código se puede consultar con: winget error 0x8A15XXXX
         // Códigos transitorios (red/descarga/bloqueo temporal) donde reintentar tiene sentido.
         // No se reintenta si requiere admin, si no hay instalador aplicable, o si se canceló a mano.
         private static bool IsRetryable(int code)
         {
             switch (code)
             {
-                case unchecked((int)0x8A150102): // descarga fallida (sin conexion?)
+                case unchecked((int)0x8A150008): // descarga fallida
                 case unchecked((int)0x8A150011): // hash del instalador no coincide (manifiesto desfasado)
-                case unchecked((int)0x8A150014): // hay otra instalacion en curso
+                case unchecked((int)0x8A150102): // hay otra instalacion en curso
+                case unchecked((int)0x8A150107): // sin conexion a internet
                 case 1603:                       // fallo del instalador MSI (a veces transitorio)
                 case 1618:                       // otra instalacion MSI en curso
                 case -1:                         // no se pudo lanzar el proceso
@@ -1055,20 +1149,33 @@ namespace PCPI_Minimalist
 
         // winget: "ya instalado" / "no hay actualizacion aplicable" -> para PCPI es un OK.
         private static bool IsAlreadyInstalled(int code) =>
-            code == unchecked((int)0x8A150061) ||   // A package version is already installed
-            code == unchecked((int)0x8A150044) ||   // No applicable update found
-            code == unchecked((int)0x8A150076);     // No newer package versions available
+            code == unchecked((int)0x8A150061) ||   // PACKAGE_ALREADY_INSTALLED
+            code == unchecked((int)0x8A15010D) ||   // INSTALL_ALREADY_INSTALLED (otra version)
+            code == unchecked((int)0x8A15002B) ||   // UPDATE_NOT_APPLICABLE
+            code == unchecked((int)0x8A15004F);     // UPGRADE_VERSION_NOT_NEWER
+
+        // Instalado correctamente, pero hay que reiniciar para terminar -> tambien es un OK.
+        private static bool IsRebootPending(int code) =>
+            code == unchecked((int)0x8A150109) ||   // INSTALL_REBOOT_REQUIRED_TO_FINISH
+            code == unchecked((int)0x8A15010B);     // INSTALL_REBOOT_INITIATED
 
         private static string WingetExplain(int code)
         {
             switch (code)
             {
                 case unchecked((int)0x8A150011): return "· hash del instalador no coincide con el manifiesto de winget (paquete 'evergreen' desfasado; reintenta en unos dias o instalalo a mano)";
-                case unchecked((int)0x8A15000A): return "· requiere ejecutar PCPI como administrador";
-                case unchecked((int)0x8A15002B): return "· no hay instalador aplicable para este equipo";
-                case unchecked((int)0x8A150014): return "· hay otra instalacion en curso";
-                case unchecked((int)0x8A150109): return "· cancelado";
-                case unchecked((int)0x8A150102): return "· descarga fallida (sin conexion?)";
+                case unchecked((int)0x8A150008): return "· descarga fallida (sin conexion?)";
+                case unchecked((int)0x8A15000A): return "· indice de winget corrupto (prueba 'winget source reset --force' como administrador)";
+                case unchecked((int)0x8A150010): return "· no hay instalador aplicable para este equipo";
+                case unchecked((int)0x8A150014): return "· paquete no encontrado en winget (ID retirado o cambiado)";
+                case unchecked((int)0x8A150019): return "· requiere ejecutar PCPI como administrador";
+                case unchecked((int)0x8A150101): return "· el programa esta abierto; cierralo y reintenta";
+                case unchecked((int)0x8A150102): return "· hay otra instalacion en curso";
+                case unchecked((int)0x8A150103): return "· archivos en uso; cierra el programa y reintenta";
+                case unchecked((int)0x8A150105): return "· no hay espacio en el disco";
+                case unchecked((int)0x8A150107): return "· sin conexion a internet";
+                case unchecked((int)0x8A15010A): return "· reinicia el equipo y vuelve a intentarlo";
+                case unchecked((int)0x8A15010C): return "· cancelado";
                 case 1603: return "· fallo del instalador MSI (1603)";
                 case 1618: return "· otra instalacion MSI en curso (1618)";
                 case -1: return "· no se pudo lanzar winget (¿instalado?)";
